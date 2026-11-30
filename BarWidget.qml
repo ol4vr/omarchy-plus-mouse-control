@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -21,7 +22,7 @@ BarWidget {
 
   readonly property var activeDevice: Model.selectedDevice(status)
   readonly property int warningThreshold: status ? status.warningThreshold : 15
-  readonly property color primaryColor: bar ? bar.barForeground : Color.foreground
+  readonly property color primaryColor: bar ? bar.barForeground : Commons.Color.foreground
   readonly property real leadingGap: Style.spaceReal(8)
   readonly property string batteryLabel: !activeDevice ? "…"
     : activeDevice.battery === null ? "—" : activeDevice.battery + "%"
@@ -178,7 +179,7 @@ BarWidget {
 
         Text {
           text: root.batteryLabel
-          color: root.batteryWarning ? Color.urgent : button.foreground
+          color: root.batteryWarning ? Commons.Color.urgent : button.foreground
           font.family: button.fontFamily
           font.pixelSize: button.fontSize
           renderType: Text.NativeRendering

@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -15,7 +16,7 @@ Panel {
   readonly property var status: hostWidget ? hostWidget.status : null
   readonly property var activeDevice: Model.selectedDevice(status)
   readonly property int warningThreshold: status ? status.warningThreshold : 15
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property var presets: [600, 800, 1000, 1200, 1400, 1600]
 
@@ -98,7 +99,7 @@ Panel {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: "󰍽"
-            color: Color.accent
+            color: Commons.Color.accent
             font.family: root.fontFamily
             font.pixelSize: Style.font.heading
           }
@@ -106,7 +107,7 @@ Panel {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: "Mouse Control"
-            color: Color.popups.text
+            color: Commons.Color.popups.text
             font.family: root.fontFamily
             font.pixelSize: Style.font.subtitle
             font.bold: true
@@ -126,7 +127,7 @@ Panel {
               text: modelData === "naga" ? "Naga V3 Pro" : "PRO X Superlight"
               fontFamily: root.fontFamily
               foreground: root.foreground
-              accent: Color.accent
+              accent: Commons.Color.accent
               selected: root.status && root.status.selected === modelData
               enabled: hostWidget && !hostWidget.busy
               onClicked: root.selectDevice(modelData)
@@ -256,7 +257,7 @@ Panel {
                   text: root.activeDevice && root.activeDevice.battery !== null
                     ? root.activeDevice.battery + "%" : "—"
                   color: Model.batteryWarning(root.activeDevice, root.warningThreshold)
-                    ? Color.urgent : root.foreground
+                    ? Commons.Color.urgent : root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.display
                   font.bold: true
@@ -337,9 +338,9 @@ Panel {
                 width: (content.width - Style.space(16)) / 3
                 text: String(modelData)
                 fontFamily: root.fontFamily
-                foreground: selected ? Color.accent
+                foreground: selected ? Commons.Color.accent
                   : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.72)
-                accent: Color.accent
+                accent: Commons.Color.accent
                 selected: root.activeDevice && root.activeDevice.dpi === modelData
                 bordered: selected
                 enabled: root.activeDevice && root.activeDevice.dpiWrite
@@ -405,7 +406,7 @@ Panel {
           text: hostWidget && hostWidget.actionRunning
             ? "Applying setting…"
             : hostWidget ? hostWidget.processError : ""
-          color: hostWidget && hostWidget.processError !== "" ? Color.urgent : root.foreground
+          color: hostWidget && hostWidget.processError !== "" ? Commons.Color.urgent : root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           wrapMode: Text.WordWrap
