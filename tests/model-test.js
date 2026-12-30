@@ -80,4 +80,16 @@ status.devices[0].battery = 16
 assert.equal(Model.batteryWarning(Model.selectedDevice(status)), false)
 assert.equal(Model.parseStatus("not json"), null)
 
+const record = {
+  id: "logitech", connected: true, available: true, dpi_write: true,
+  target: ":1.223/hid/stage", supported: [600, 1000]
+}
+const sample = (device, other = {id: "naga"}) => Model.parseStatus(JSON.stringify({
+  schema: 1, selected: "logitech", devices: [other, device]
+}))
+assert.equal(Model.canSetDpi(Model.selectedDevice(sample(record)), "1000"), true)
+assert.equal(Model.canSetDpi(Model.selectedDevice(sample(record)), 800), false)
+for (const change of [{connected:false}, {target:""}, {available:false}, {dpi_write:false}])
+  assert.equal(Model.canSetDpi(Model.selectedDevice(sample({...record, ...change})), 600), false)
+assert.equal(sample(record, record), null)
 console.log("Mouse Control model tests: PASS")

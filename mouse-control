@@ -3,22 +3,24 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+from gi.repository import Gio, GLib
+
 NAGA_BUS = "org.nagacontrol.Service1"
 NAGA_PATH = "/org/nagacontrol/Service1"
-NAGA_INTERFACE = "org.nagacontrol.Service1"
+RATBAG = "org.freedesktop.ratbag1"
+MANAGER = "/org/freedesktop/ratbag1"
+PROPERTIES = "org.freedesktop.DBus.Properties"
+HID = Path("/sys/bus/hid/devices")
 DEVICE_IDS = ("naga", "logitech")
 LOGITECH_WIRED_USB_ID = ("046d", "c094")
-RATBAG_LOGITECH_PROFILE = "0"
 DPI_MIN = 100
 DPI_MAX = 50000
 PREFERENCES_SCHEMA = 2
@@ -119,47 +121,67 @@ def run(arguments: list[str]) -> str:
     return completed.stdout.strip()
 
 
-def gdbus_call(method: str, *arguments: int) -> str:
-    command = [
-        "gdbus",
-        "call",
-        "--session",
-        "--dest",
-        NAGA_BUS,
-        "--object-path",
-        NAGA_PATH,
-        "--method",
-        f"{NAGA_INTERFACE}.{method}",
-    ]
-    command.extend(str(value) for value in arguments)
-    return run(command)
+class Backend:
+    """Address one unique service owner for the entire operation."""
+
+    def __init__(self, name, activate):
+        self.name = name
+        session = name == NAGA_BUS
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION if session else Gio.BusType.SYSTEM)
+        daemon = "org.freedesktop.DBus"
+        self.owner = daemon
+        path = "/org/freedesktop/DBus"
+        try:
+            owner = self.call(path, daemon, "GetNameOwner", "(s)", name)
+        except GLib.Error as exc:
+            if not activate or not exc.matches(Gio.dbus_error_quark(), Gio.DBusError.NAME_HAS_NO_OWNER):
+                raise
+            # Native on-demand activation on status only, never restart to write.
+            self.call(path, daemon, "StartServiceByName", "(su)", name, 0)
+            owner = self.call(path, daemon, "GetNameOwner", "(s)", name)
+        self.owner = owner
+
+    def call(self, path, interface, method, signature="()", *values):
+        reply = self.bus.call_sync(
+            self.owner, path, interface, method, GLib.Variant(signature, values),
+            None, Gio.DBusCallFlags.NO_AUTO_START, 2500, None,
+        ).unpack()
+        return reply[0] if reply else None
+
+    def get(self, path, kind, key):
+        return self.call(path, PROPERTIES, "Get", "(ss)", RATBAG + "." + kind, key)
 
 
-def parse_gdbus_string(output: str) -> str:
-    try:
-        values = ast.literal_eval(output)
-    except (SyntaxError, ValueError) as exc:
-        raise MouseControlError("Naga Control returned an unreadable response") from exc
-    if (
-        not isinstance(values, tuple)
-        or len(values) != 1
-        or not isinstance(values[0], str)
-    ):
-        raise MouseControlError("Naga Control returned an unexpected response")
-    return values[0]
+def naga_snapshot(service, dpi=None):
+    raw = (service.call(NAGA_PATH, NAGA_BUS, "GetSnapshot") if dpi is None else
+           service.call(NAGA_PATH, NAGA_BUS, "SetDpi", "(qq)", dpi, dpi))
+    snapshot = json.loads(raw)
+    if not isinstance(snapshot, dict):
+        raise MouseControlError("Unreadable Naga snapshot")
+    return snapshot
+
+
+def naga_target(service, snapshot):
+    generation = snapshot.get("generation")
+    transport = snapshot.get("transport")
+    if (snapshot.get("status") == "available" and not snapshot.get("calibrating")
+            and type(generation) is int and generation > 0
+            and transport in ("wired", "usb", "hyperspeed")):
+        return f"{service.owner}/{transport}/{generation}"
+    return None
 
 
 def naga_status(preferred: object = None) -> dict[str, Any]:
     device = base_device("naga", "Razer Naga V3 Pro", preferred)
     try:
-        snapshot = json.loads(parse_gdbus_string(gdbus_call("GetSnapshot")))
-        if not isinstance(snapshot, dict):
-            raise MouseControlError("Naga Control returned an unexpected snapshot")
-    except (MouseControlError, json.JSONDecodeError) as exc:
-        device["error"] = str(exc) or "Naga Control is unavailable"
+        service = Backend(NAGA_BUS, True)
+        snapshot = naga_snapshot(service)
+    except (GLib.Error, MouseControlError, ValueError, TypeError):
+        device["error"] = "Naga Control unavailable"
         return device
     observed = snapshot.get("observed")
     observed = observed if isinstance(observed, dict) else {}
+    target = naga_target(service, snapshot)
     device.update(
         connected=snapshot.get("status") != "absent",
         available=snapshot.get("status") == "available",
@@ -167,29 +189,21 @@ def naga_status(preferred: object = None) -> dict[str, Any]:
         battery=number_or_none(observed.get("battery_percent")),
         charging=bool_or_none(observed.get("charging")),
         dpi=dpi_value(observed.get("dpi")),
-        dpi_write=snapshot.get("status") == "available",
+        dpi_write=bool(target),
+        target=target,
         error=snapshot.get("error") or snapshot.get("mode_error"),
     )
     return device
 
 
-def power_supply_status() -> tuple[bool, int | None, bool | None]:
-    for supply in sorted(Path("/sys/class/power_supply").glob("hidpp_battery_*")):
-        if read_text(supply / "manufacturer").lower() != "logitech":
-            continue
-        if "pro x" not in read_text(supply / "model_name").lower():
-            continue
-        battery = integer_or_none(read_text(supply / "capacity"))
-        raw_status = read_text(supply / "status").lower()
-        charging = (
-            True
-            if raw_status == "charging"
-            else False
-            if raw_status == "discharging"
-            else None
-        )
-        return True, battery, charging
-    return False, None, None
+def power_supply_status(devices):
+    supplies = [s for hid in devices for s in hid.glob("power_supply/hidpp_battery_*")]
+    if len(supplies) != 1:
+        return None, None
+    supply = supplies[0]
+    charging = {"charging": True, "discharging": False}
+    return (integer_or_none(read_text(supply / "capacity")),
+            charging.get(read_text(supply / "status").lower()))
 
 
 def logitech_wired_connected(
@@ -199,69 +213,123 @@ def logitech_wired_connected(
         devices = list(usb_devices.iterdir())
     except OSError:
         return False
+    matches = 0
     for device in devices:
         identity = (
             read_text(device / "idVendor").lower(),
             read_text(device / "idProduct").lower(),
         )
         if identity == LOGITECH_WIRED_USB_ID:
-            return True
-    return False
+            matches += 1
+    if matches > 1:
+        raise MouseControlError("Multiple wired Logitech mice")
+    return matches == 1
 
 
-def ratbag_device() -> str | None:
-    if shutil.which("ratbagctl") is None:
-        return None
-    for line in run(["ratbagctl", "list"]).splitlines():
-        if ":" not in line:
-            continue
-        identifier, name = line.split(":", 1)
-        lowered = name.lower()
-        if "logitech" in lowered and "pro x" in lowered:
-            return identifier.strip()
-    return None
+def logitech_transport():
+    wired = logitech_wired_connected()
+    product = "C094" if wired else "4093"
+    devices = list(HID.glob(f"0003:046D:{product}.*"))
+    if not wired:
+        devices = [d for d in devices if not any(read_text(p) == "0" for p in
+                   d.glob("power_supply/hidpp_battery_*/online"))]
+        if len(devices) > 1:
+            raise MouseControlError("Multiple wireless Logitech mice")
+    return product, devices
 
 
-def ratbag_dpi(identifier: str) -> int | None:
-    output = run(
-        ["ratbagctl", identifier, "profile", RATBAG_LOGITECH_PROFILE, "dpi", "get"]
-    )
-    match = re.search(r"\b([0-9]+)(?:x[0-9]+)?dpi\b", output, re.IGNORECASE)
-    return int(match.group(1)) if match else None
+def ratbag_state(service, *, writing=False, transport=None):
+    # ratbagctl uses a lossy nickname derived from hidrawN and allows
+    # substring fallback. Bind the object to this kernel HID incarnation.
+    product, devices = transport or logitech_transport()
+    if not devices:
+        raise MouseControlError("Logitech device disconnected")
+    if service.get(MANAGER, "Manager", "APIVersion") != 2:
+        raise MouseControlError("Unsupported ratbagd API")
+    paths = service.get(MANAGER, "Manager", "Devices")
+    # One wired mouse may export multiple HID interfaces.
+    matches = [(hid, p) for hid in devices for p in paths
+               if re.fullmatch(MANAGER + "/device/hidraw[0-9]+", p)
+               and (hid / "hidraw" / Path(p).name).is_dir()
+               and service.get(p, "Device", "Model").startswith("usb:046d:" + product.lower() + ":")]
+    if len(matches) != 1:
+        raise MouseControlError("Logitech DPI unavailable or ambiguous (libratbag)")
+    hid, path = matches[0]
+    profiles = service.get(path, "Device", "Profiles")
+    profile = f"{MANAGER}/profile/{Path(path).name}/p0"
+    if profile not in profiles or service.get(profile, "Profile", "Disabled"):
+        raise MouseControlError("Logitech Profile 0 unavailable")
+    if any(service.get(p, "Profile", "IsDirty") for p in profiles
+           if not writing or p != profile):
+        raise MouseControlError("Pending Logitech profile changes")
+    stages = service.get(profile, "Profile", "Resolutions")
+    active = [r for r in stages if service.get(r, "Resolution", "IsActive")]
+    if len(active) != 1 or not re.fullmatch(
+            f"{MANAGER}/resolution/{Path(path).name}/p0/r[0-9]+", active[0]):
+        raise MouseControlError("No unique Profile 0 resolution")
+    stage = active[0]
+    if service.get(stage, "Resolution", "IsDisabled"):
+        raise MouseControlError("Logitech resolution disabled")
+    current = service.get(stage, "Resolution", "Resolution")
+    supported = service.get(stage, "Resolution", "Resolutions")
+    if isinstance(current, tuple):
+        if dpi_value(current) is None:
+            raise MouseControlError("Independent DPI axes preserved")
+    elif type(current) is not int:
+        raise MouseControlError("Invalid Logitech DPI")
+    target = f"{service.owner}/{hid.name}{stage}"
+    return target, path, stage, current, supported
 
 
 def logitech_status(preferred: object = None) -> dict[str, Any]:
-    telemetry_connected, battery, charging = power_supply_status()
-    wired = logitech_wired_connected()
-    connected = telemetry_connected or wired
     device = base_device("logitech", "Logitech PRO X Superlight", preferred)
+    try:
+        product, devices = logitech_transport()
+    except MouseControlError as exc:
+        device.update(connected=True, error=str(exc))
+        return device
+    wired = product == "C094"
+    connected = wired or bool(devices)
+    battery, charging = power_supply_status(devices)
     device.update(
-        connected=connected,
-        available=connected,
-        connection=(
-            "wired" if wired else "lightspeed" if telemetry_connected else "unavailable"
-        ),
-        battery=battery,
-        charging=charging,
+        connected=connected, available=connected,
+        connection="wired" if wired else "lightspeed" if connected else "unavailable",
+        battery=battery, charging=charging,
     )
     if not connected:
         return device
     try:
-        identifier = ratbag_device()
-        if identifier is None:
-            device["error"] = (
-                "Wired DPI control unavailable (libratbag)"
-                if wired
-                else "Wireless DPI control unavailable (libratbag)"
-            )
-            return device
-        device["dpi"] = ratbag_dpi(identifier)
-        device["dpi_write"] = device["dpi"] is not None
-        if device["dpi"] is None:
-            device["error"] = "libratbag did not report current DPI"
+        target, _, _, current, supported = ratbag_state(Backend(RATBAG, True), transport=(product, devices))
+        device.update(dpi=current if isinstance(current, int) else current[0],
+                      dpi_write=bool(supported), target=target, supported=supported)
+        if not supported:
+            device["error"] = "No supported DPI values"
     except MouseControlError as exc:
         device["error"] = str(exc)
+    except GLib.Error:
+        device["error"] = "Logitech DPI control unavailable (libratbag)"
     return device
+
+
+def write_logitech(target, dpi):
+    service = Backend(RATBAG, False)
+    found, path, stage, current, supported = ratbag_state(service)
+    if found != target or dpi not in supported:
+        raise MouseControlError("Logitech target changed or DPI unsupported")
+    value = GLib.Variant("u", dpi) if isinstance(current, int) else GLib.Variant("(uu)", (dpi, dpi))
+    service.call(stage, PROPERTIES, "Set", "(ssv)", RATBAG + ".Resolution",
+                 "Resolution", GLib.Variant("v", value))
+    # Commit applies the whole device. Never chase a replacement or retry.
+    staged = ratbag_state(service, writing=True)
+    if staged[0] != target or staged[3] != value.unpack():
+        raise MouseControlError("Logitech changed before commit")
+    if service.call(path, RATBAG + ".Device", "Commit") != 0:
+        raise MouseControlError("Logitech commit refused")
+    # v0.18 queues Commit. A dirty or changed device is unconfirmed.
+    found, _, _, current, _ = ratbag_state(service)
+    if found != target:
+        raise MouseControlError("Logitech changed during commit")
+    return current if isinstance(current, int) else dpi_value(current)
 
 
 def base_device(device_id: str, name: str, preferred: object) -> dict[str, Any]:
@@ -375,7 +443,7 @@ def send_battery_notification(name: str, battery: int) -> bool:
     return True
 
 
-def set_dpi(device_id: str, raw_dpi: str) -> dict[str, Any]:
+def set_dpi(device_id: str, raw_dpi: str, target: str = "") -> dict[str, Any]:
     require_device_id(device_id)
     try:
         dpi = int(raw_dpi)
@@ -383,25 +451,18 @@ def set_dpi(device_id: str, raw_dpi: str) -> dict[str, Any]:
         raise MouseControlError("DPI must be an integer") from exc
     if not DPI_MIN <= dpi <= DPI_MAX:
         raise MouseControlError(f"DPI must be from {DPI_MIN} through {DPI_MAX}")
+    if not target:
+        raise MouseControlError("Refresh the mouse before setting DPI")
     if device_id == "naga":
-        snapshot = json.loads(parse_gdbus_string(gdbus_call("SetDpi", dpi, dpi)))
-        actual = dpi_value(snapshot.get("observed", {}).get("dpi"))
+        service = Backend(NAGA_BUS, False)
+        if naga_target(service, naga_snapshot(service)) != target:
+            raise MouseControlError("Naga device changed")
+        snapshot = naga_snapshot(service, dpi)
+        if naga_target(service, snapshot) != target:
+            raise MouseControlError("Naga changed during write")
+        actual = dpi_value((snapshot.get("observed") or {}).get("dpi"))
     else:
-        identifier = ratbag_device()
-        if identifier is None:
-            raise MouseControlError("Logitech DPI control requires libratbag")
-        run(
-            [
-                "ratbagctl",
-                identifier,
-                "profile",
-                RATBAG_LOGITECH_PROFILE,
-                "dpi",
-                "set",
-                str(dpi),
-            ]
-        )
-        actual = ratbag_dpi(identifier)
+        actual = write_logitech(target, dpi)
     if actual != dpi:
         raise MouseControlError(
             f"DPI write did not verify (reported {actual or 'unknown'})"
@@ -459,7 +520,7 @@ def dpi_value(value: object) -> int | None:
 
 def usage() -> str:
     return (
-        "Usage: mouse-control status | select DEVICE | set-dpi DEVICE DPI | "
+        "Usage: mouse-control status | select DEVICE | set-dpi DEVICE DPI TARGET | "
         "set-warning-threshold PERCENT"
     )
 
@@ -471,14 +532,17 @@ def main(arguments: list[str]) -> int:
         elif len(arguments) == 2 and arguments[0] == "select":
             select_device(arguments[1])
             result = status_document()
-        elif len(arguments) == 3 and arguments[0] == "set-dpi":
-            result = set_dpi(arguments[1], arguments[2])
+        elif len(arguments) == 4 and arguments[0] == "set-dpi":
+            result = set_dpi(arguments[1], arguments[2], arguments[3])
         elif len(arguments) == 2 and arguments[0] == "set-warning-threshold":
             set_warning_threshold(arguments[1])
             result = status_document()
         else:
             print(usage(), file=sys.stderr)
             return 2
+    except GLib.Error:
+        print("Mouse backend unavailable or operation unconfirmed", file=sys.stderr)
+        return 1
     except (MouseControlError, json.JSONDecodeError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

@@ -343,7 +343,7 @@ Panel {
                 accent: Commons.Color.accent
                 selected: root.activeDevice && root.activeDevice.dpi === modelData
                 bordered: selected
-                enabled: root.activeDevice && root.activeDevice.dpiWrite
+                enabled: Model.canSetDpi(root.activeDevice, modelData)
                   && hostWidget && !hostWidget.busy
                 onClicked: root.setDpi(modelData)
               }
@@ -402,11 +402,12 @@ Panel {
 
         Text {
           width: parent.width
-          visible: hostWidget && (hostWidget.processError !== "" || hostWidget.actionRunning)
-          text: hostWidget && hostWidget.actionRunning
-            ? "Applying setting…"
-            : hostWidget ? hostWidget.processError : ""
-          color: hostWidget && hostWidget.processError !== "" ? Commons.Color.urgent : root.foreground
+          readonly property string failure: (hostWidget && hostWidget.processError)
+            || (root.activeDevice && root.activeDevice.error) || ""
+          visible: failure !== "" || (hostWidget && hostWidget.actionRunning)
+          text: hostWidget && hostWidget.actionRunning ? "Applying setting…" : failure
+          textFormat: Text.PlainText
+          color: failure !== "" ? Commons.Color.urgent : root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           wrapMode: Text.WordWrap

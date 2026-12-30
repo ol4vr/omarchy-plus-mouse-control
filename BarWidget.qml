@@ -38,6 +38,7 @@ BarWidget {
   function acceptStatus(raw) {
     var parsed = Model.parseStatus(raw)
     if (!parsed) {
+      status = null
       processError = "Mouse status could not be read"
       return
     }
@@ -46,9 +47,13 @@ BarWidget {
     processError = ""
   }
 
-  function runAction(arguments) {
+  function runAction(args) {
     if (actionProc.running || statusProc.running) return
-    pendingCommand = [helperPath].concat(arguments)
+    pendingCommand = [helperPath].concat(args)
+    if (args[0] === "set-dpi") {
+      if (!Model.canSetDpi(activeDevice, args[2]) || activeDevice.id !== args[1]) return
+      pendingCommand.push(activeDevice.target)
+    }
     processOutput = ""
     processError = ""
     actionProc.command = pendingCommand
@@ -96,7 +101,10 @@ BarWidget {
     }
     onExited: function(exitCode) {
       if (exitCode === 0) root.acceptStatus(root.processOutput)
-      else if (root.processError === "") root.processError = "Mouse service unavailable"
+      else {
+        root.status = null
+        if (!root.processError) root.processError = "Mouse service unavailable"
+      }
     }
   }
 
@@ -113,7 +121,10 @@ BarWidget {
     }
     onExited: function(exitCode) {
       if (exitCode === 0) root.acceptStatus(root.processOutput)
-      else if (root.processError === "") root.processError = "Mouse action failed"
+      else {
+        root.status = null
+        if (!root.processError) root.processError = "Mouse action failed"
+      }
       root.pendingCommand = []
     }
   }

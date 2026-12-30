@@ -16,7 +16,10 @@ function normalizeDevice(value) {
     charging: typeof value.charging === "boolean" ? value.charging : null,
     dpi: finiteInteger(value.dpi),
     preferredDpi: finiteInteger(value.preferred_dpi),
-    dpiWrite: value.dpi_write === true,
+    target: typeof value.target === "string" ? value.target : "",
+    supported: Array.isArray(value.supported) ? value.supported : null,
+    dpiWrite: value.connected === true && value.available === true &&
+      value.dpi_write === true && !!value.target,
     error: value.error ? String(value.error) : ""
   }
 }
@@ -35,7 +38,8 @@ function parseStatus(raw) {
     var device = normalizeDevice(document.devices[i])
     if (device) devices.push(device)
   }
-  if (devices.length !== 2) return null
+  if (devices.length !== 2 || devices[0].id === devices[1].id ||
+      (document.selected !== "naga" && document.selected !== "logitech")) return null
   return {
     selected: document.selected === "logitech" ? "logitech" : "naga",
     warningThreshold: finiteInteger(document.warning_threshold) || 15,
@@ -52,6 +56,11 @@ function deviceById(status, deviceId) {
 
 function selectedDevice(status) {
   return status ? deviceById(status, status.selected) : null
+}
+
+function canSetDpi(device, dpi) {
+  return !!device && device.dpiWrite && !!device.target &&
+    (!device.supported || device.supported.indexOf(Number(dpi)) !== -1)
 }
 
 function dpiText(device) {
@@ -98,6 +107,7 @@ if (typeof module !== "undefined") {
     parseStatus: parseStatus,
     deviceById: deviceById,
     selectedDevice: selectedDevice,
+    canSetDpi: canSetDpi,
     dpiText: dpiText,
     batteryText: batteryText,
     batteryWarning: batteryWarning,

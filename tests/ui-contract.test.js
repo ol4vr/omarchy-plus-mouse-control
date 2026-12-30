@@ -11,7 +11,7 @@ const helper = fs.readFileSync(path.join(root, "mouse-control"), "utf8")
 
 test("manifest identifies the owned left-bar widget", () => {
   assert.equal(manifest.id, "io.github.ol4vr.mouse-control")
-  assert.equal(manifest.version, "0.2.9")
+  assert.equal(manifest.version, "0.2.10")
   assert.equal(manifest.barWidget.defaultSection, "left")
   assert.deepEqual(manifest.kinds, ["bar-widget"])
 })
@@ -87,7 +87,9 @@ test("popup uses equal neutral metric cards and compact device status", () => {
 test("helper has no input monitor, RGB path, or mouse-disable operation", () => {
   assert.doesNotMatch(helper, /evdev|\/dev\/input|openrgb|set-led/i)
   assert.doesNotMatch(helper, /disable-device|device.*enabled/i)
-  assert.match(helper, /ratbagctl/)
+  assert.match(helper, /org\.freedesktop\.ratbag1/)
+  assert.match(bar, /pendingCommand\.push\(activeDevice\.target\)/)
+  assert.match(panel, /Model\.canSetDpi\(root.activeDevice, modelData\)/)
   assert.match(helper, /SetDpi/)
   assert.match(helper, /omarchy-notification-send/)
 })

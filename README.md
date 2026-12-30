@@ -76,29 +76,27 @@ Razer RGB operation.
 
 ### Logitech PRO X Superlight
 
-The kernel `hidpp_battery` power-supply interface provides connection, battery,
-and charging telemetry. DPI read/write uses `ratbagctl`, backed by libratbag's
-supported `hidpp20` device entry for the original Superlight (`046d:4093`, also
-matched as wired `046d:c094`). The Hugin receiver presents the supported
-`046d:4093` child device even though its USB receiver itself is `046d:c547`.
+Use the existing five-second refresh and panel open to rediscover devices.
+Both backends now use Python GObject (Gio) and native D-Bus activation.
+No direct access to device nodes is needed. Each click includes the displayed
+target. For Naga this includes the service owner, transport and hardware
+generation. Only an available, unchanged Naga can verify a write.
 
-Hugin uses Arch's packaged `libratbag` 0.18-1. The wired `046d:c094` device is
-discovered by `ratbagctl`; Mouse Control recognizes that exact USB identity and
-prefers Wired when receiver telemetry is also present. Over the `046d:c547`
-LIGHTSPEED receiver, the kernel exposes the `046d:4093` mouse but libratbag does
-not enumerate a configurable device, so wireless DPI control remains
-unavailable.
+For the original Superlight, match the ratbagd API 2 device and hidraw
+interface to the kernel HID instance. Prefer wired 046d:c094 when attached.
+Otherwise use the LIGHTSPEED 046d:4093 child of receiver 046d:c547. A receiver
+alone or a similar name cannot select a mouse. Battery information is optional
+and comes from the selected transport. Arch libratbag 0.18-1 exposed wireless
+DPI during a read-only check on 30 December. Physical verification is pending.
 
-For the wired mouse, libratbag reports disabled Profile 1 as active even though
-Profile 0 owns the usable DPI stages and active resolution. Mouse Control reads,
-writes, and verifies Profile 0's active resolution explicitly without changing
-the active profile or enabling or disabling any profile. This avoids accepting
-a readback from the unusable Profile 1. A controlled Hugin test confirmed that
-the Profile 0 write changes physical pointer sensitivity; the owner selected
-1000 DPI for everyday use. Upstream libratbag still has related reports where a
-successful stage readback does not change pointer sensitivity on other devices.
-Do not add Piper, Solaar, a custom driver, udev rule, or service for this
-limitation.
+Preserve the accepted Profile 0 even when disabled Profile 1 claims to be
+active. Change only its unique active resolution at an advertised DPI.
+Commit addresses the device, so avoid concurrent configuration tools.
+A disconnect, service replacement, ambiguous identity or pending profile
+change can prevent confirmation. Refresh and inspect the actual settings
+before any new click. No retries or profile resets. Readback verifies
+backend state only. The service APIs have no atomic generation condition
+spanning a hardware replacement. Do not swap mice during a change.
 
 ## Validation
 
@@ -109,15 +107,15 @@ Run without changing live configuration or hardware:
 ./scripts/dev-deploy --check
 ```
 
-The tests replace every Naga, ratbag, and notification command. Validation
+The tests substitute Naga and ratbag D-Bus calls and notifications. Validation
 never invokes `SetDpi`, `ratbagctl ... dpi set`, a live notification, a
 device-disable command, or an input monitor.
 
 ## Installation and recovery
 
-The authoritative checkout is
-`/home/ol4vr/Projects/omarchy-plus-apps/omarchy-plus-mouse-control`. After owner
-acceptance, publish an immutable commit and add that exact commit to central
+Use the approved release branch and check the Qt catalog's release commit
+and tree. The development branch can predate the shell adaptation. After
+owner acceptance, publish an immutable commit and add it to central
 `config/plugins.json` with `section: "left"` and
 `after: "io.github.ol4vr.openrgb-presets"`. Central `scripts/plugins/reconcile`
 then owns installation, enablement, placement, and BASE recovery like the other
